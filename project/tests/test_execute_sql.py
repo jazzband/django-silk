@@ -4,6 +4,7 @@ from django.test import TestCase
 from django.utils.encoding import force_str
 
 from silk.collector import DataCollector
+from silk.config import SilkyConfig
 from silk.models import Request, SQLQuery
 from silk.sql import execute_sql
 
@@ -154,3 +155,30 @@ class TestCollectorInteraction(BaseTestCase):
         execute_sql(sql)
         self.assertNotIn(prefix, params)
         self.assertFalse(mock_cursor.execute.called)
+
+
+class TestExplainQueriesDisabled(BaseTestCase):
+    def setUp(self):
+        super().setUp()
+        SilkyConfig().SILKY_EXPLAIN_QUERIES = False
+
+    def tearDown(self):
+        super().tearDown()
+        SilkyConfig().SILKY_EXPLAIN_QUERIES = True
+
+    def test_explain_not_executed(self):
+        DataCollector().configure(request=Request.objects.create(path='/path/to/somewhere'))
+        sql, _ = mock_sql(_simple_mock_query_params)
+        mock_cursor = sql.connection.cursor.return_value.__enter__.return_value
+        execute_sql(sql)
+        sql._execute_sql.assert_called_once_with()
+        self.assertFalse(mock_cursor.execute.called)
+        self.assertFalse(sql.connection.ops.explain_query_prefix.called)
+
+    def test_query_recorded_without_analysis(self):
+        DataCollector().configure(request=Request.objects.create(path='/path/to/somewhere'))
+        sql, _ = mock_sql(_simple_mock_query_params)
+        execute_sql(sql)
+        self.assertEqual(1, len(DataCollector().queries))
+        query = list(DataCollector().queries.values())[0]
+        self.assertIsNone(query['analysis'])

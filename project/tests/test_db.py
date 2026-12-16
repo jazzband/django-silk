@@ -7,7 +7,7 @@ from django.test import Client, TestCase
 
 from silk.collector import DataCollector
 from silk.config import SilkyConfig
-from silk.models import Request
+from silk.models import Request, SQLQuery
 from silk.profiling.profiler import silk_profile
 
 from .factories import BlindFactory
@@ -59,6 +59,29 @@ class TestAnalyzeQueries(TestCase):
 
         DataCollector().profiles.values()
         assert len(resp.context['blinds']) == 5
+
+
+class TestExplainQueriesDisabled(TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        BlindFactory.create_batch(size=5)
+        SilkyConfig().SILKY_META = False
+        SilkyConfig().SILKY_EXPLAIN_QUERIES = False
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        SilkyConfig().SILKY_EXPLAIN_QUERIES = True
+
+    def test_queries_recorded_without_analysis(self):
+        resp = self.client.get(reverse('example_app:index'))
+        self.assertEqual(len(resp.context['blinds']), 5)
+
+        queries = SQLQuery.objects.all()
+        self.assertTrue(queries.exists())
+        self.assertFalse(queries.exclude(analysis=None).exists())
 
 
 class TestAnalyzeQueriesExplainParams(TestAnalyzeQueries):
