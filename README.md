@@ -557,6 +557,15 @@ To pass additional params for profiling when supported by the dbms (e.g. VERBOSE
 SILKY_EXPLAIN_FLAGS = {'format':'JSON', 'costs': True}
 ```
 
+By default, Silk runs an additional `EXPLAIN` query for every query it records, so that the query plan can be shown in the UI.
+To skip this extra query, e.g. to reduce overhead or keep it out of your database logs, set:
+
+```python
+SILKY_EXPLAIN_QUERIES = False
+```
+
+Queries are still recorded, but no query plan is stored or shown. `SILKY_ANALYZE_QUERIES` and `SILKY_EXPLAIN_FLAGS` have no effect when this is `False`.
+
 
 ### Masking sensitive data on request body
 
