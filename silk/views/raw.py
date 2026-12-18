@@ -1,6 +1,6 @@
 import logging
 
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils.decorators import method_decorator
 from django.views.generic import View
@@ -24,8 +24,11 @@ class Raw(View):
             if typ == 'request':
                 body = silk_request.raw_body if subtyp == 'raw' else silk_request.body
             elif typ == 'response':
-                Logger.debug(silk_request.response.raw_body_decoded)
-                body = silk_request.response.raw_body_decoded if subtyp == 'raw' else silk_request.response.body
+                response = getattr(silk_request, 'response', None)
+                if response is None:
+                    raise Http404('This request has no recorded response')
+                Logger.debug(response.raw_body_decoded)
+                body = response.raw_body_decoded if subtyp == 'raw' else response.body
             return render(request, 'silk/raw.html', {
                 'body': body
             })

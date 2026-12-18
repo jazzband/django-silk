@@ -15,7 +15,6 @@ TIME_RANGE_PRESETS = {
 from django.db.models import Q
 from django.utils import timezone
 
-from silk.profiling.dynamic import _get_module
 from silk.templatetags.silk_filters import _silk_date_time
 from silk.utils.aggregation import db_time_expr, num_queries_expr
 from silk.utils.n_plus_one import fingerprint_query
@@ -25,6 +24,18 @@ logger = logging.getLogger('silk.request_filters')
 
 class FilterValidationError(Exception):
     pass
+
+
+def filter_class_for(typ):
+    """The filter class named typ. Raises FilterValidationError for any other name.
+
+    typ comes from POST data or the session, so it must never resolve to an
+    arbitrary attribute of this module, such as an imported helper.
+    """
+    filter_class = globals().get(typ) if isinstance(typ, str) else None
+    if isinstance(filter_class, type) and issubclass(filter_class, BaseFilter) and filter_class is not BaseFilter:
+        return filter_class
+    raise FilterValidationError(f'Unknown filter type {typ!r}')
 
 
 class BaseFilter(Q):
@@ -45,8 +56,7 @@ class BaseFilter(Q):
 
     @staticmethod
     def from_dict(d):
-        typ = d['typ']
-        filter_class = globals()[typ]
+        filter_class = filter_class_for(d['typ'])
         val = d.get('value', None)
         return filter_class(val)
 
@@ -382,7 +392,7 @@ def filters_from_request(request):
     raw_filters = {}
     for key in request.POST:
         splt = key.split('-')
-        if splt[0].startswith('filter'):
+        if splt[0].startswith('filter') and len(splt) >= 3:
             ident = splt[1]
             typ = splt[2]
             if ident not in raw_filters:
@@ -392,12 +402,9 @@ def filters_from_request(request):
     for ident, raw_filter in raw_filters.items():
         value = raw_filter.get('value', '')
         if value.strip():
-            typ = raw_filter['typ']
-            module = _get_module('silk.request_filters')
-            filter_class = getattr(module, typ)
+            typ = raw_filter.get('typ')
             try:
-                f = filter_class(value)
-                filters[ident] = f
+                filters[ident] = filter_class_for(typ)(value)
             except FilterValidationError:
                 logger.warning(f'Validation error when processing filter {typ}({value})')
     return filters
@@ -409,7 +416,7 @@ def filters_from_data(data):
     raw_filters = {}
     for key in data:
         splt = key.split('-')
-        if splt[0].startswith('filter'):
+        if splt[0].startswith('filter') and len(splt) >= 3:
             ident = splt[1]
             typ = splt[2]
             if ident not in raw_filters:
@@ -419,12 +426,9 @@ def filters_from_data(data):
     for ident, raw_filter in raw_filters.items():
         value = raw_filter.get('value', '')
         if value.strip():
-            typ = raw_filter['typ']
-            module = _get_module('silk.request_filters')
-            filter_class = getattr(module, typ)
+            typ = raw_filter.get('typ')
             try:
-                f = filter_class(value)
-                filters[ident] = f
+                filters[ident] = filter_class_for(typ)(value)
             except FilterValidationError:
                 logger.warning(f'Validation error when processing filter {typ}({value})')
     return filters

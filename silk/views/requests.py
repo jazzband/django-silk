@@ -2,6 +2,7 @@ import json
 import math
 
 from django.db.models import Avg, Count, Q
+from django.http import HttpResponseBadRequest
 from django.shortcuts import render
 from django.template.context_processors import csrf
 from django.utils.decorators import method_decorator
@@ -13,12 +14,14 @@ from silk.request_filters import (
     TIME_RANGE_PRESETS,
     BaseFilter,
     FiltersManager,
+    FilterValidationError,
+    filter_class_for,
     filters_from_request,
 )
 from silk.utils import prefs, quick_views
 from silk.utils.aggregation import db_time_expr
 from silk.utils.n_plus_one import fingerprint_query
-from silk.utils.pagination import get_page
+from silk.utils.pagination import clean_per_page, get_page
 
 __author__ = 'mtford'
 
@@ -53,6 +56,45 @@ DEFAULT_PER_PAGE = 25
 PER_PAGE_OPTIONS = [10, 25, 50, 100]
 SESSION_KEY_FILTERS = 'request_filters'
 SESSION_KEY_SORT = 'request_sort'
+
+
+def _clean_sort_list(value):
+    """The valid {field, dir} items of a sort list from a URL, a form or the session; None if there are none."""
+    if not isinstance(value, list):
+        return None
+    clean = [{'field': item['field'], 'dir': item.get('dir', 'DESC')} for item in value
+             if isinstance(item, dict) and item.get('field') in SORT_OPTIONS
+             and item.get('dir', 'DESC') in ('ASC', 'DESC')]
+    return clean or None
+
+
+def _clean_list_params(params, defaults):
+    """`params` with show, order_by, order_dir and view_style dropped or reset to `defaults` when invalid."""
+    valid = {
+        'show': lambda v: clean_per_page(v, PER_PAGE_OPTIONS) is not None,
+        'order_by': lambda v: v in SORT_OPTIONS,
+        'order_dir': lambda v: v in ('ASC', 'DESC'),
+        'view_style': lambda v: v in ('card', 'row'),
+    }
+    return {k: (v if k not in valid or valid[k](v) else defaults[k]) for k, v in params.items()}
+
+
+def filter_form_is_valid(post):
+    """True when every filled-in filter-<ident>-value has a filter-<ident>-typ naming a filter class."""
+    raw = {}
+    for key in post:
+        parts = key.split('-')
+        if parts[0].startswith('filter'):
+            if len(parts) < 3:
+                return False
+            raw.setdefault(parts[1], {})[parts[2]] = post[key]
+    for f in raw.values():
+        if f.get('value', '').strip():
+            try:
+                filter_class_for(f.get('typ'))
+            except FilterValidationError:
+                return False
+    return True
 
 
 def _apply_sort(query_set, sort_list):
@@ -211,12 +253,18 @@ class RequestsView(View):
     def _get_sort_list(self, request):
         """Return the current sort list from session, falling back to defaults."""
         if hasattr(request, 'session'):
-            return request.session.get(SESSION_KEY_SORT, DEFAULT_SORT_LIST)
+            return _clean_sort_list(request.session.get(SESSION_KEY_SORT)) or DEFAULT_SORT_LIST
         return DEFAULT_SORT_LIST
 
     def _save_sort_list(self, request, sort_list):
-        if hasattr(request, 'session'):
+        sort_list = _clean_sort_list(sort_list)
+        if sort_list and hasattr(request, 'session'):
             request.session[SESSION_KEY_SORT] = sort_list
+
+    @property
+    def _list_defaults(self):
+        return {'show': self.default_show, 'order_by': self.default_order_by,
+                'order_dir': self.default_order_dir, 'view_style': self.default_view_style}
 
     # Sentinel so we can distinguish "not passed" from explicit None
     _SHOW_NOT_SET = object()
@@ -258,15 +306,14 @@ class RequestsView(View):
         return query_set
 
     def _create_context(self, request):
-        raw_filters = self.filters_manager.get(request).copy()
+        raw_filters = _clean_list_params(self.filters_manager.get(request), self._list_defaults)
         show = raw_filters.pop('show', self.default_show)
         order_by = raw_filters.pop('order_by', self.default_order_by)
         order_dir = raw_filters.pop('order_dir', self.default_order_dir)
         view_style = raw_filters.pop('view_style', self.default_view_style)
 
-        if show:
-            show = int(show)
-        per_page = show or DEFAULT_PER_PAGE
+        show = clean_per_page(show, PER_PAGE_OPTIONS) or self.default_show
+        per_page = show
 
         path = request.GET.get('path', None)
         sort_list = self._get_sort_list(request)
@@ -379,9 +426,7 @@ class RequestsView(View):
         # Read sort_criteria JSON from URL param (enables shared URLs to restore sort state)
         if request.GET.get('sort_criteria'):
             try:
-                sort_list = json.loads(request.GET['sort_criteria'])
-                if isinstance(sort_list, list) and sort_list:
-                    self._save_sort_list(request, sort_list)
+                self._save_sort_list(request, json.loads(request.GET['sort_criteria']))
             except (ValueError, TypeError):
                 pass
         # Handle sort_criteria from GET (backward compat: order_by / order_dir)
@@ -391,17 +436,11 @@ class RequestsView(View):
             self._save_sort_list(request, [{'field': ob, 'dir': od}])
 
         if request.GET:
-            filters = {
-                **self.filters_manager.get(request),
-                **{
-                    k: v
-                    for k, v in request.GET.items()
-                    if k in ['show', 'order_by', 'order_dir', 'view_style']
-                },
-            }
+            params = {k: v for k, v in request.GET.items() if k in ['show', 'order_by', 'order_dir', 'view_style']}
             # per_page in URL is an alias for show (enables shared URLs to restore page size)
             if 'per_page' in request.GET and 'show' not in request.GET:
-                filters['show'] = request.GET['per_page']
+                params['show'] = request.GET['per_page']
+            filters = {**self.filters_manager.get(request), **_clean_list_params(params, self._list_defaults)}
             # ?quick= from the sidebar quick views replaces the current filters.
             if request.GET.get('quick') in quick_views.QUICK_VIEWS:
                 filters = {k: v for k, v in filters.items() if k in ('show', 'view_style')}
@@ -455,6 +494,8 @@ class RequestsView(View):
         # The sort/toolbar form only contains sort_criteria, show, view_style.
         is_filter_submit = any(k.startswith('filter-') for k in request.POST)
 
+        if is_filter_submit and not filter_form_is_valid(request.POST):
+            return HttpResponseBadRequest('Unknown filter in the form')
         if 'clear_filters' in request.POST:
             filters = {k: v for k, v in previous_session.items() if k in ['show', 'view_style']}
             self.filters_manager.save(request, filters)
@@ -468,7 +509,8 @@ class RequestsView(View):
         else:
             # Sort / toolbar form — only update show/view_style, keep all existing filters.
             non_filter_keys = ['show', 'order_by', 'order_dir', 'view_style']
-            updated = {k: v for k, v in request.POST.items() if k in non_filter_keys}
+            updated = _clean_list_params({k: v for k, v in request.POST.items() if k in non_filter_keys},
+                                         self._list_defaults)
             filters = {**previous_session, **updated}
             self.filters_manager.save(request, filters)
 

@@ -1,6 +1,7 @@
 import uuid
 
 from django.db.models import Count, Q, Sum
+from django.http import HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render
 from django.template.context_processors import csrf
 from django.utils.decorators import method_decorator
@@ -15,7 +16,8 @@ from silk.request_filters import (
     filters_from_request,
 )
 from silk.utils import profiling_data
-from silk.utils.pagination import get_page
+from silk.utils.pagination import clean_per_page, get_page
+from silk.views.requests import filter_form_is_valid
 
 
 def _is_uuid(value):
@@ -54,6 +56,9 @@ class ProfilingView(View):
         except ValueError:
             pass
         return [''] + function_names
+
+    def _clean_show(self, value):
+        return clean_per_page(value, self.show) or self.default_show
 
     def _get_function_names(self, silk_request=None):
         return self._get_distinct_values('func_name', silk_request)
@@ -107,19 +112,15 @@ class ProfilingView(View):
         show_param = request.GET.get('show')
         has_session = hasattr(request, 'session')
         if show_param is not None:
-            try:
-                show = int(show_param)
-            except (TypeError, ValueError):
-                show = self.default_show
+            show = self._clean_show(show_param)
             if has_session:
                 request.session['silk_profiling_show'] = show
         else:
-            try:
-                saved = request.session.get('silk_profiling_show', self.default_show) if has_session else self.default_show
-                show = int(saved)
-            except (TypeError, ValueError):
-                show = self.default_show
+            saved = request.session.get('silk_profiling_show') if has_session else None
+            show = self._clean_show(saved)
         order_by = request.GET.get('order_by', self.defualt_order_by)
+        if order_by not in self.order_by:
+            order_by = self.defualt_order_by
         func_name = request.GET.get('func_name', None)
         name = request.GET.get('name', None)
         filters = self.filters_manager.get(request)
@@ -209,6 +210,8 @@ class ProfilingView(View):
     def post(self, request):
         if 'clear_filters' in request.POST:
             filters_as_dict = {}
+        elif not filter_form_is_valid(request.POST):
+            return HttpResponseBadRequest('Unknown filter in the form')
         else:
             filters = filters_from_request(request)
             filters_as_dict = {ident: f.as_dict() for ident, f in filters.items()}

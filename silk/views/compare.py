@@ -13,7 +13,10 @@ FIELD_FORMAT = '%Y-%m-%dT%H:%M'   # what <input type="datetime-local"> sends
 
 
 def _parse(value):
-    dt = parse_datetime(value or '')
+    try:
+        dt = parse_datetime(value or '')
+    except ValueError:
+        return None
     if dt is None:
         return None
     if settings.USE_TZ and timezone.is_naive(dt):

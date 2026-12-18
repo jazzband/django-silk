@@ -6,7 +6,8 @@ one sample query per pattern for display.
 """
 from datetime import timedelta
 
-from django.db.models import Count, Min, Q, Sum
+from django.db.models import Count, F, Min, Q, Sum, Value, Window
+from django.db.models.functions import Coalesce, NullIf, RowNumber
 from django.utils import timezone
 
 from silk.utils.fmt import fmt_ms
@@ -24,8 +25,17 @@ def endpoint_key(view_name, path):
 
 
 def endpoint_q(ep, prefix=''):
-    """Q matching requests of endpoint `ep` (a view name, or a path for unnamed views)."""
-    return Q(**{prefix + 'view_name': ep}) | Q(**{prefix + 'view_name': '', prefix + 'path': ep})
+    """Q matching requests of endpoint `ep` (a view name, or a path for unnamed views).
+
+    Requests whose path did not resolve store view_name NULL, older ones ''.
+    """
+    unnamed = Q(**{prefix + 'view_name': ''}) | Q(**{prefix + 'view_name__isnull': True})
+    return Q(**{prefix + 'view_name': ep}) | (unnamed & Q(**{prefix + 'path': ep}))
+
+
+def endpoint_expr():
+    """SQL expression for endpoint_key(view_name, path)."""
+    return Coalesce(NullIf('view_name', Value('')), 'path')
 
 
 def _samples(ids):
@@ -122,22 +132,23 @@ def compare_requests(a, b, repeat_min=REPEAT_MIN):
     }
 
 
-def endpoints_with_history(q=''):
+def endpoints_with_history(q='', limit=200):
     """Endpoints with at least two requests, busiest first, for picking a pair."""
     from silk.models import Request
-    groups = Request.objects.order_by().values('view_name', 'path').annotate(n=Count('id'))
+    requests = Request.objects.order_by().annotate(ep=endpoint_expr())
+    groups = requests
     if q:
         groups = groups.filter(Q(view_name__icontains=q) | Q(path__icontains=q))
-    by = {}
-    for g in groups:
-        key = endpoint_key(g['view_name'], g['path'])
-        by[key] = by.get(key, 0) + g['n']
-    eps = sorted(((k, n) for k, n in by.items() if n >= 2), key=lambda e: -e[1])[:200]
-    out = []
-    for key, n in eps:
-        last_two = list(Request.objects.filter(endpoint_q(key)).order_by('-start_time').values_list('pk', flat=True)[:2])
-        out.append({'key': key, 'count': n, 'a': last_two[1], 'b': last_two[0]})
-    return out
+    eps = list(groups.values('ep').annotate(n=Count('id')).filter(n__gte=2).order_by('-n', 'ep')[:limit])
+    if not eps:
+        return []
+    latest = (requests.filter(ep__in=[e['ep'] for e in eps])
+              .annotate(rn=Window(RowNumber(), partition_by=[F('ep')], order_by=[F('start_time').desc(), F('id').desc()]))
+              .filter(rn__lte=2).values_list('ep', 'rn', 'pk'))
+    pairs = {}
+    for ep, rn, pk in latest:
+        pairs.setdefault(ep, {})[rn] = pk
+    return [{'key': e['ep'], 'count': e['n'], 'a': pairs[e['ep']][2], 'b': pairs[e['ep']][1]} for e in eps]
 
 
 # ── Two time ranges ───────────────────────────────────────────────
@@ -193,13 +204,27 @@ def _rows(rng, ep):
     return list(qs.values_list('id', 'time_taken', 'num_sql_queries', 'view_name', 'path', 'response__status_code')[:MAX_ROWS])
 
 
-def _agg(rows, n1_ids, db_ms):
+def _range_total(rng, ep, rows):
+    """Requests in the range that _rows reads, counted past the MAX_ROWS cap."""
+    from silk.models import Request
+    if len(rows) < MAX_ROWS:
+        return len(rows)
+    return Request.objects.filter(_range_q(rng, ep), time_taken__isnull=False).count()
+
+
+def _range_queries(rng, ep):
+    from silk.models import SQLQuery
+    return SQLQuery.objects.filter(_range_q(rng, ep, 'request__'), request__time_taken__isnull=False)
+
+
+def _agg(rows, n1_ids, db_ms, total=0):
+    """Figures over `rows`; db_ms is summed over all `total` requests in the range, so it is divided by that."""
     n = len(rows) or 1
     ms = sorted(r[1] or 0 for r in rows)
     return {
         'n': len(rows), 'p50': _pct(ms, .5), 'p95': _pct(ms, .95),
         'q': sum(r[2] or 0 for r in rows) / n,
-        'db': db_ms / n,
+        'db': db_ms / (total or n),
         'err': sum(1 for r in rows if (r[5] or 0) // 100 == 5) / n * 100,
         'n1': sum(1 for r in rows if str(r[0]) in n1_ids) / n * 100,
     }
@@ -235,12 +260,12 @@ def _endpoint_counts(rng):
 
 
 def compare_ranges(a, b, ep='', repeat_min=REPEAT_MIN):
-    from silk.models import SQLQuery
     ra, rb = _rows(a, ep), _rows(b, ep)
+    total_a, total_b = _range_total(a, ep, ra), _range_total(b, ep, rb)
     n1 = repeating_request_ids(repeat_min)
-    db_a = SQLQuery.objects.filter(_range_q(a, ep, 'request__')).aggregate(ms=Sum('time_taken'))['ms'] or 0
-    db_b = SQLQuery.objects.filter(_range_q(b, ep, 'request__')).aggregate(ms=Sum('time_taken'))['ms'] or 0
-    A, B = _agg(ra, n1, db_a), _agg(rb, n1, db_b)
+    db_a = _range_queries(a, ep).aggregate(ms=Sum('time_taken'))['ms'] or 0
+    db_b = _range_queries(b, ep).aggregate(ms=Sum('time_taken'))['ms'] or 0
+    A, B = _agg(ra, n1, db_a, total_a), _agg(rb, n1, db_b, total_b)
 
     if not ra or not rb:
         verdict = {'kind': 'neutral', 'headline': 'Not enough data:',
@@ -281,9 +306,8 @@ def compare_ranges(a, b, ep='', repeat_min=REPEAT_MIN):
                               'change': _change(sa['p95'], sb['p95']) if ea and eb else None})
         endpoints.sort(key=lambda e: -(e['d'] if e['d'] is not None else float('-inf')))
 
-    pa = _pattern_rows(SQLQuery.objects.filter(_range_q(a, ep, 'request__')))
-    pb = _pattern_rows(SQLQuery.objects.filter(_range_q(b, ep, 'request__')))
-    na, nb = len(ra) or 1, len(rb) or 1
+    pa, pb = _pattern_rows(_range_queries(a, ep)), _pattern_rows(_range_queries(b, ep))
+    na, nb = total_a or 1, total_b or 1
     patterns = []
     for h in set(pa) | set(pb):
         x, y = pa.get(h) or {}, pb.get(h) or {}

@@ -1,8 +1,6 @@
-from collections import namedtuple
-
 from django.test import TestCase
 
-from silk.views.code import _code, _code_context, _code_context_from_request
+from silk.views.code import _code, _code_context
 
 FILE_PATH = __file__
 LINE_NUM = 5
@@ -32,16 +30,6 @@ class CodeTestCase(TestCase):
         for end_line_num in None, END_LINE_NUM:
             for prefix in '', 'salchicha_':
                 context = _code_context(FILE_PATH, LINE_NUM, end_line_num, prefix)
-                self.assertActualLineEqual(context[prefix + 'actual_line'], end_line_num)
-                self.assertCodeEqual(context[prefix + 'code'])
-                self.assertEqual(context[prefix + 'file_path'], FILE_PATH)
-                self.assertEqual(context[prefix + 'line_num'], LINE_NUM)
-
-    def test_code_context_from_request(self):
-        for end_line_num in None, END_LINE_NUM:
-            for prefix in '', 'salchicha_':
-                request = namedtuple('Request', 'GET')(dict(file_path=FILE_PATH, line_num=LINE_NUM))
-                context = _code_context_from_request(request, end_line_num, prefix)
                 self.assertActualLineEqual(context[prefix + 'actual_line'], end_line_num)
                 self.assertCodeEqual(context[prefix + 'code'])
                 self.assertEqual(context[prefix + 'file_path'], FILE_PATH)

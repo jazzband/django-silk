@@ -1,9 +1,9 @@
 import re
 
 from django.core.exceptions import PermissionDenied
+from django.http import HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render
 from django.utils.decorators import method_decorator
-from django.utils.safestring import mark_safe
 from django.views.generic import View
 
 from silk.auth import login_possibly_required, permissions_possibly_required
@@ -44,15 +44,16 @@ class SQLDetailView(View):
         request_id = kwargs.get('request_id', None)
         profile_id = kwargs.get('profile_id', None)
         sql_query = get_object_or_404(SQLQuery, pk=sql_id)
-        pos = int(request.GET.get('pos', 0))
+        try:
+            pos = int(request.GET.get('pos', 0))
+            line_num = int(request.GET.get('line_num', 0))
+        except ValueError:
+            return HttpResponseBadRequest('pos and line_num must be whole numbers')
         file_path = request.GET.get('file_path', '')
-        line_num = int(request.GET.get('line_num', 0))
-        tb = sql_query.traceback_ln_only
         analysis = sql_query.analysis
-        str, files = self._urlify(tb)
+        _, files = self._urlify(sql_query.traceback_ln_only)
         if file_path and file_path not in files:
             raise PermissionDenied
-        tb = [mark_safe(x) for x in str.split('\n')]
         frames = parse_frames(sql_query.traceback)
         top = app_frame(sql_query.traceback)
         n = 0
@@ -79,4 +80,5 @@ class SQLDetailView(View):
             actual_line, code = _code(file_path, line_num)
             context['code'] = code
             context['actual_line'] = actual_line
+            context['code_error'] = not code
         return render(request, 'silk/sql_detail.html', context)

@@ -53,7 +53,7 @@
                     {% if f.pos %}<a class="tb__src" href="?pos={{ f.pos }}&amp;file_path={{ f.file|urlencode }}&amp;line_num={{ f.line }}#f{{ f.pos }}" id="f{{ f.pos }}">source</a>{% endif %}
                 </div>
                 {% if f.code %}<code class="tb__code">{{ f.code }}</code>{% endif %}
-                {% if f.pos == pos and code %}{% code code actual_line %}{% endif %}
+                {% if f.pos == pos %}{% if code %}{% code code actual_line %}{% elif code_error %}<p class="muted small">Source not available on this host.</p>{% endif %}{% endif %}
             </div>
             {% endfor %}
         </div>

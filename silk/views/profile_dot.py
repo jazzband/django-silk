@@ -8,7 +8,7 @@ from contextlib import closing, contextmanager
 # 3rd party
 from io import StringIO
 
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404
 from django.utils.decorators import method_decorator
 from django.views.generic import View
@@ -69,8 +69,13 @@ class ProfileDotView(View):
     @method_decorator(login_possibly_required)
     @method_decorator(permissions_possibly_required)
     def get(self, request, request_id):
-        silk_request = get_object_or_404(Request, pk=request_id, prof_file__isnull=False)
-        cutoff = float(request.GET.get('cutoff', '') or 5)
+        silk_request = get_object_or_404(Request.objects.exclude(prof_file=''), pk=request_id, prof_file__isnull=False)
+        try:
+            cutoff = float(request.GET.get('cutoff', '') or 5)
+        except ValueError:
+            return HttpResponseBadRequest('cutoff must be a number')
+        if not 0 <= cutoff <= 100:
+            return HttpResponseBadRequest('cutoff must be between 0 and 100')
         profile = _create_profile(silk_request.prof_file)
         result = dict(dot=_create_dot(profile, cutoff))
         return HttpResponse(json.dumps(result).encode('utf-8'), content_type='application/json')
