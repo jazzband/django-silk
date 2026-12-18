@@ -1,5 +1,7 @@
 include LICENSE
 include README*
+include CHANGELOG.md
+include MIGRATING.md
 recursive-include silk/templates *
 recursive-include silk/static *
 recursive-include silk/code_generation *.py
@@ -7,3 +9,17 @@ recursive-include silk/profiling *.py
 recursive-include silk/utils *.py
 recursive-include silk/views *.py
 recursive-include silk *.py
+
+# setuptools_scm adds every git-tracked file to the sdist; keep it to what a
+# source build of the package needs.
+prune .github
+prune benchmarks
+prune docs
+prune project
+prune screenshots
+prune scripts
+prune scss
+exclude .coveragerc .gitignore .pre-commit-config.yaml
+exclude CLAUDE.md CODE_OF_CONDUCT.md CONTRIBUTING.md
+exclude migrate_to_silky.py package.json pytest.ini release.py tox.ini
+exclude silk.sublime-project web.psd

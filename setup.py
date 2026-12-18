@@ -24,7 +24,7 @@ setup(
         'Source': 'https://github.com/VaishnavGhenge/django-silky',
         'Bug Tracker': 'https://github.com/VaishnavGhenge/django-silky/issues',
         'Migration Guide': 'https://github.com/VaishnavGhenge/django-silky/blob/master/MIGRATING.md',
-        'Upstream': 'https://github.com/jazzband/django-silk',
+        'Upstream': 'https://github.com/django-commons/django-silk',
     },
     classifiers=[
         'Development Status :: 5 - Production/Stable',

@@ -7,7 +7,7 @@ First install via pip:
 
 .. code-block:: bash
 
-	pip install django-silk
+	pip install django-silky
 
 Add the following to your ``settings.py``:
 
@@ -57,19 +57,19 @@ To enable autopep8 formatting of these snippets, install Silk with the `formatti
 
 .. code-block:: bash
 
-    pip install django-silk[formatting]
+    pip install "django-silky[formatting]"
 
 Other Installation Options
 --------------------------
 
-You can download a release from `github <https://github.com/jazzband/django-silk/releases>`_ and then install using pip:
+You can download a release from `GitHub <https://github.com/VaishnavGhenge/django-silky/releases>`_ and then install using pip:
 
 .. code-block:: bash
 
-	pip install django-silk-<version>.tar.gz
+	pip install django_silky-<version>.tar.gz
 
-You can also install directly from the github repo but please note that this version is not guaranteed to be working:
+You can also install directly from the GitHub repo but please note that this version is not guaranteed to be working:
 
 .. code-block:: bash
 
-	pip install -e git+https://github.com/jazzband/django-silk.git#egg=django_silk
+	pip install "django-silky @ git+https://github.com/VaishnavGhenge/django-silky.git"

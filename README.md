@@ -8,7 +8,7 @@
 [![Downloads total](https://static.pepy.tech/badge/django-silky)](https://pepy.tech/project/django-silky)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-**django-silky** is a modernized-UI fork of [django-silk](https://github.com/jazzband/django-silk), a live profiling and inspection tool for the Django framework.
+**django-silky** is a modernized-UI fork of [django-silk](https://github.com/django-commons/django-silk), a live profiling and inspection tool for the Django framework.
 
 It records the same data as django-silk (requests and responses, SQL queries, code profiles, dynamic profiling) and adds a rebuilt interface aimed at one question: what should I fix first? It groups queries by shape and by the line of your code that ran them, flags N+1 patterns with a likely fix, compares two requests or two time ranges, and filters without reloading the page. JavaScript per page is 20 to 78 KB, against 0.7 to 2.4 MB in django-silk ([benchmarks](benchmarks/README.md)).
 
@@ -372,10 +372,10 @@ file is named `postgres`; set `DB_NAME` to use a different file.
 
 ## Credits
 
-django-silky is a fork of [django-silk](https://github.com/jazzband/django-silk), originally created by [Michael Ford](https://github.com/mtford90) and maintained by [Jazzband](https://jazzband.co/). All core profiling functionality comes from the upstream project; this fork focuses solely on UI improvements.
+django-silky is a fork of [django-silk](https://github.com/django-commons/django-silk), created by [Michael Ford](https://github.com/mtford90), maintained for years by [Jazzband](https://jazzband.co/) and now part of [Django Commons](https://github.com/django-commons). Request, SQL and profile capture come from the upstream project. This fork rebuilds the interface and adds N+1 detection, template-line attribution, SQL patterns, hotspots and request comparison.
 
 ---
 
 ## License
 
-MIT — same as the upstream [django-silk](https://github.com/jazzband/django-silk).
+MIT, the same as the upstream [django-silk](https://github.com/django-commons/django-silk).

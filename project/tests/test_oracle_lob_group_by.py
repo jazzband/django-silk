@@ -136,7 +136,8 @@ class TestAggregatesUnchanged(LOBGroupByMixin, TestCase):
         expected = sum(
             models.SQLQuery.objects.filter(request=r).count() for r in self.requests
         ) / len(self.requests)
-        self.assertAlmostEqual(view._avg_num_queries([]), expected)
+        # MySQL returns AVG() of an integer as a DECIMAL with 4 decimal places.
+        self.assertAlmostEqual(float(view._avg_num_queries([])), expected, places=3)
 
     def test_avg_time_spent_on_queries_skips_requests_without_queries(self):
         view = SummaryView()

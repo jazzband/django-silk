@@ -38,7 +38,7 @@ source_suffix = '.rst'
 master_doc = 'index'
 
 # General information about the project.
-project = 'silk'
+project = 'django-silky'
 copyright = '2014, Michael Ford'
 
 # The version info for the project you're documenting, acts as replacement for
@@ -49,7 +49,7 @@ copyright = '2014, Michael Ford'
 try:
     release = importlib.metadata.version("django-silky")
 except importlib.metadata.PackageNotFoundError:
-    release = importlib.metadata.version("django-silk")
+    release = 'dev'
 # The short X.Y version.
 version = '.'.join(release.split('.')[:2])
 
@@ -125,7 +125,7 @@ html_theme = 'default'
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
-html_static_path = ['_static']
+html_static_path = []
 
 # Add any extra paths that contain custom files (such as robots.txt or
 # .htaccess) here, relative to this directory. These files are copied
