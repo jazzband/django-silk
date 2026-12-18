@@ -34,6 +34,7 @@ class SilkyConfig(metaclass=Singleton):
         'SILKY_PYTHON_PROFILER_EXTENDED_FILE_NAME': False,
         'SILKY_MIDDLEWARE_CLASS': 'silk.middleware.SilkyMiddleware',
         'SILKY_JSON_ENSURE_ASCII': True,
+        'SILKY_EXPLAIN_QUERIES': True,
         'SILKY_ANALYZE_QUERIES': False,
         'SILKY_EXPLAIN_FLAGS': None,
         'SILKY_SENSITIVE_KEYS': {'username', 'api', 'token', 'key', 'secret', 'password', 'signature'},

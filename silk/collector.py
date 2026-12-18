@@ -19,6 +19,15 @@ TYP_QUERIES = 'queries'
 
 Logger = logging.getLogger('silk.collector')
 
+_profiler_conflict_reported = False
+
+
+def _report_profiler_conflict(error):
+    global _profiler_conflict_reported
+    log = Logger.debug if _profiler_conflict_reported else Logger.warning
+    _profiler_conflict_reported = True
+    log('Python profiler not started for this request: %s', error)
+
 
 def raise_middleware_error():
     raise RuntimeError(
@@ -95,10 +104,11 @@ class DataCollector(metaclass=Singleton):
             self.local.pythonprofiler = cProfile.Profile()
             try:
                 self.local.pythonprofiler.enable()
-            except ValueError as e:  # pragma: no cover
-                # Deal with cProfile not being allowed to run concurrently
+            except ValueError as e:
+                # Python 3.12+ allows one active profiler per process, so a
+                # concurrent request or another profiling tool blocks this one.
                 # https://github.com/jazzband/django-silk/issues/682
-                Logger.error('Could not enable python profiler, %s' % str(e), exc_info=True)
+                _report_profiler_conflict(e)
                 self.local.pythonprofiler = None
 
     def clear(self):

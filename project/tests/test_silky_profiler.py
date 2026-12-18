@@ -24,8 +24,7 @@ class TestProfilerRequests(TestCase):
             sleep(0.1)
 
         func()
-        profile = list(DataCollector().profiles.values())[0]
-        self.assertFalse(profile['request'])
+        self.assertFalse(DataCollector().profiles)
 
     def test_context_manager_request(self):
         DataCollector().configure(Request.objects.create(path='/to/somewhere'))

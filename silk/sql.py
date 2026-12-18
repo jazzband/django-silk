@@ -5,6 +5,7 @@ import sys
 import traceback
 
 from django.core.exceptions import EmptyResultSet
+from django.db import transaction
 from django.utils import timezone
 from django.utils.encoding import force_str
 
@@ -90,6 +91,10 @@ def _unpack_explanation(result):
             yield row
 
 
+def _is_select(q):
+    return q.lstrip(' (').upper().startswith('SELECT')
+
+
 def _explain_query(connection, q, params):
     if connection.features.supports_explaining_query_execution:
         if SilkyConfig().SILKY_ANALYZE_QUERIES:
@@ -126,8 +131,32 @@ def _explain_query(connection, q, params):
     return None
 
 
+def _safe_explain_query(connection, q, params):
+    """EXPLAIN output for a SELECT that already ran, or None. Never raises.
+
+    EXPLAIN ANALYZE executes the statement again, so writes are never
+    explained. In a transaction the EXPLAIN runs in a savepoint: on PostgreSQL
+    a failed statement aborts the whole transaction, which would make the
+    host's next query fail.
+    """
+    if not SilkyConfig().SILKY_EXPLAIN_QUERIES or not _is_select(q):
+        return None
+    try:
+        if connection.needs_rollback:
+            return None
+        if connection.features.uses_savepoints and not connection.get_autocommit():
+            with transaction.atomic(using=connection.alias):
+                return _explain_query(connection, q, params)
+        return _explain_query(connection, q, params)
+    except Exception:
+        Logger.debug('Could not explain query %s', q, exc_info=True)
+        return None
+
+
 def execute_sql(self, *args, **kwargs):
     """wrapper around real execute_sql in order to extract information"""
+    if DataCollector().request is None:
+        return self._execute_sql(*args, **kwargs)
 
     try:
         q, params = self.as_sql()
@@ -156,15 +185,19 @@ def execute_sql(self, *args, **kwargs):
             'start_time': timezone.now(),
             'traceback': tb
         }
+        succeeded = False
         try:
-            return self._execute_sql(*args, **kwargs)
+            result = self._execute_sql(*args, **kwargs)
+            succeeded = True
+            return result
         finally:
             query_dict['end_time'] = timezone.now()
             request = DataCollector().request
             if request:
                 query_dict['request'] = request
             if getattr(self.query.model, '__module__', '') != 'silk.models':
-                query_dict['analysis'] = _explain_query(self.connection, q, params)
+                if succeeded:
+                    query_dict['analysis'] = _safe_explain_query(self.connection, q, params)
                 DataCollector().register_query(query_dict)
             else:
                 DataCollector().register_silk_query(query_dict)

@@ -50,6 +50,14 @@ def get_silk_storage():
 silk_storage = get_silk_storage()
 
 
+def _delete_files(storage, names):
+    for name in names:
+        try:
+            storage.delete(name)
+        except Exception:
+            Logger.debug('Could not delete profiler file %s', name, exc_info=True)
+
+
 # Seperated out so can use in tests w/o models
 def _time_taken(start_time, end_time):
     d = end_time - start_time
@@ -159,15 +167,16 @@ class Request(models.Model):
         return self.headers.get('content-type', None)
 
     @classmethod
-    def garbage_collect(cls, force=False):
+    def garbage_collect(cls, force=False, keep_pk=None):
         """ Remove Request/Responses according to SILKY_GARBAGE_COLLECT_MODE.
 
         'count' (default) keeps the newest SILKY_MAX_RECORDED_REQUESTS rows,
         'time' keeps rows from the last SILKY_MAX_RECORDED_TIME minutes, and
         'both' applies each strategy. Time-based collection is deterministic;
         the SILKY_MAX_RECORDED_REQUESTS_CHECK_PERCENT sampling only applies to
-        count-based collection. Note that multiple in-flight requests may
-        call this at once causing a double collection. """
+        count-based collection. The row keep_pk (the request being recorded)
+        is never deleted. Note that multiple in-flight requests may call this
+        at once causing a double collection. """
         mode = SilkyConfig().SILKY_GARBAGE_COLLECT_MODE
         if mode not in GARBAGE_COLLECT_MODES:
             # An unrecognised mode must not silently disable collection, or
@@ -179,27 +188,33 @@ class Request(models.Model):
             mode = 'count'
 
         if mode in ('time', 'both'):
-            cls._garbage_collect_by_time()
+            cls._garbage_collect_by_time(keep_pk)
 
         if mode in ('count', 'both'):
             check_percent = SilkyConfig().SILKY_MAX_RECORDED_REQUESTS_CHECK_PERCENT
             check_percent /= 100.0
             if check_percent < random.random() and not force:
                 return
-            cls._garbage_collect_by_count(check_percent)
+            # A forced run (command, settings page) is an explicit "keep N", so
+            # it leaves no headroom for requests recorded before the next run.
+            cls._garbage_collect_by_count(0 if force else check_percent, keep_pk)
 
     @classmethod
-    def _garbage_collect_by_count(cls, check_percent):
-        target_count = SilkyConfig().SILKY_MAX_RECORDED_REQUESTS
+    def _garbage_collect_by_count(cls, check_percent, keep_pk=None):
+        max_requests = max(SilkyConfig().SILKY_MAX_RECORDED_REQUESTS or 0, 0)
+        target_count = max_requests
 
-        # Since garbage collection is probabilistic, the target count should
-        # be lowered to account for requests before the next garbage collection
-        if check_percent != 0:
-            target_count -= int(1 / check_percent)
+        # Since garbage collection is probabilistic, the target count is
+        # lowered to leave room for the requests recorded before the next
+        # collection, unless that headroom would use up the whole cap.
+        if check_percent > 0:
+            headroom = int(1 / check_percent)
+            if headroom < max_requests:
+                target_count -= headroom
 
-        # Make sure we can delete everything if needed by settings
-        if target_count <= 0:
-            cls.objects.all().delete()
+        candidates = cls.objects.exclude(pk=keep_pk) if keep_pk is not None else cls.objects.all()
+        if target_count == 0:
+            cls._delete_requests(candidates)
             return
 
         try:
@@ -212,17 +227,34 @@ class Request(models.Model):
         except IndexError:
             return
 
-        cls.objects.filter(start_time__lte=time_cutoff).delete()
+        cls._delete_requests(candidates.filter(start_time__lte=time_cutoff))
 
     @classmethod
-    def _garbage_collect_by_time(cls):
+    def _garbage_collect_by_time(cls, keep_pk=None):
         max_time = SilkyConfig().SILKY_MAX_RECORDED_TIME
         # A negative window would put the cutoff in the future and delete
         # every row, so treat it as disabled alongside None/0.
         if not max_time or max_time < 0:
             return
         cutoff = timezone.now() - timedelta(minutes=max_time)
-        cls.objects.filter(start_time__lt=cutoff).delete()
+        candidates = cls.objects.filter(start_time__lt=cutoff)
+        if keep_pk is not None:
+            candidates = candidates.exclude(pk=keep_pk)
+        cls._delete_requests(candidates)
+
+    @classmethod
+    def _delete_requests(cls, queryset):
+        """Delete the requests and, once the deletion commits, their .prof files."""
+        prof_files = []
+        if SilkyConfig().SILKY_PYTHON_PROFILER_BINARY:
+            prof_files = list(queryset.exclude(prof_file='').values_list('prof_file', flat=True))
+        queryset.delete()
+        if prof_files:
+            storage = cls._meta.get_field('prof_file').storage
+            transaction.on_commit(
+                lambda: _delete_files(storage, prof_files),
+                using=router.db_for_write(cls),
+            )
 
     def save(self, *args, **kwargs):
         # sometimes django requests return the body as 'None'
@@ -243,8 +275,12 @@ class Request(models.Model):
         if self.view_name and len(self.view_name) > 190:
             self.view_name = self._shorten(self.view_name)
 
+        adding = self._state.adding
         super().save(*args, **kwargs)
-        Request.garbage_collect(force=False)
+        # Collect once per recorded request, when its row is created; the
+        # updates that follow (query count, end time) must not repeat it.
+        if adding:
+            Request.garbage_collect(force=False, keep_pk=self.pk)
 
 
 class Response(models.Model):
@@ -285,18 +321,22 @@ class Response(models.Model):
 
 # TODO rewrite docstring
 class SQLQueryManager(models.Manager):
-    def bulk_create(self, *args, **kwargs):
+    def bulk_create(self, objs, *args, **kwargs):
         """ensure that num_sql_queries remains consistent. Bulk create does not call
         the model save() method and hence we must add this logic here too"""
+        objs = list(objs)
         with transaction.atomic(using=router.db_for_write(SQLQuery)):
-            if len(args):
-                objs = args[0]
-            else:
-                objs = kwargs.get('objs')
+            new_per_request = {}
             for obj in objs:
-                obj.prepare_save()
+                obj.prepare_save(count_in_request=False)
+                if not obj.pk and obj.request_id is not None:
+                    request = obj.request
+                    new_per_request.setdefault(id(request), [request, 0])[1] += 1
+            for request, count in new_per_request.values():
+                request.num_sql_queries += count
+                request.save(update_fields=['num_sql_queries'])
 
-            return super().bulk_create(*args, **kwargs)
+            return super().bulk_create(objs, *args, **kwargs)
 
 
 class SQLQuery(models.Model):
@@ -385,7 +425,7 @@ class SQLQuery(models.Model):
                     pass
         return tables
 
-    def prepare_save(self):
+    def prepare_save(self, count_in_request=True):
         if not self.pattern_hash:
             self.pattern_hash = pattern_hash(self.query)
         if not self.code_location:
@@ -394,7 +434,7 @@ class SQLQuery(models.Model):
             interval = self.end_time - self.start_time
             self.time_taken = interval.total_seconds() * 1000
 
-        if not self.pk:
+        if count_in_request and not self.pk:
             if self.request:
                 self.request.num_sql_queries += 1
                 self.request.save(update_fields=['num_sql_queries'])

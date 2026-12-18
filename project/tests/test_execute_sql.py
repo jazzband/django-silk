@@ -23,14 +23,18 @@ def mock_sql(mock_query_params):
     mock_sql_query.as_sql = Mock(return_value=(_simple_mock_query_sql, mock_query_params))
 
     mock_sql_query.connection = NonCallableMock(
-        spec_set=['cursor', 'features', 'ops'],
+        spec_set=['cursor', 'features', 'ops', 'alias', 'needs_rollback', 'get_autocommit'],
+        alias='default',
+        needs_rollback=False,
+        get_autocommit=Mock(return_value=True),
         cursor=Mock(
             spec_set=['__call__'],
             return_value=NonCallableMagicMock(spec_set=['__enter__', '__exit__', 'execute'])
         ),
         features=NonCallableMock(
-            spec_set=['supports_explaining_query_execution'],
-            supports_explaining_query_execution=True
+            spec_set=['supports_explaining_query_execution', 'uses_savepoints'],
+            supports_explaining_query_execution=True,
+            uses_savepoints=True,
         ),
         ops=NonCallableMock(spec_set=['explain_query_prefix'],
                             explain_query_prefix=Mock(return_value='')),

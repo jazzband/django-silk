@@ -1,5 +1,6 @@
 import logging
 import random
+import threading
 from collections.abc import Iterable
 
 from django.conf import settings
@@ -44,11 +45,24 @@ AUTH_AND_SESSION_MIDDLEWARES = [
 ]
 
 
+_dynamic_mappings_lock = threading.Lock()
+_applied_dynamic_mappings = set()
+
+
+def _dynamic_mapping_key(conf):
+    return tuple(conf.get(k) for k in ('module', 'function', 'start_line', 'end_line', 'name'))
+
+
 def _should_intercept(request):
     """We want to avoid recording any requests/SQL queries, etc., that belong to Silky."""
     # Check custom intercept logic.
     if config.SILKY_INTERCEPT_FUNC:
-        if not config.SILKY_INTERCEPT_FUNC(request):
+        try:
+            intercept = config.SILKY_INTERCEPT_FUNC(request)
+        except Exception:
+            Logger.exception('SILKY_INTERCEPT_FUNC raised; not recording %s', request.path)
+            return False
+        if not intercept:
             return False
     # don't trap every request
     elif config.SILKY_INTERCEPT_PERCENT < 100:
@@ -119,41 +133,60 @@ class SilkyMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        self.process_request(request)
+        try:
+            self.process_request(request)
 
-        # To be able to persist filters when Session and Authentication
-        # middlewares are not present.
-        # Unlike session (which stores in DB) it won't persist filters
-        # after refreshing the page.
-        request.silk_filters = {}
+            # To be able to persist filters when Session and Authentication
+            # middlewares are not present.
+            # Unlike session (which stores in DB) it won't persist filters
+            # after refreshing the page.
+            request.silk_filters = {}
 
-        response = self.get_response(request)
+            response = self.get_response(request)
 
-        response = self.process_response(request, response)
-
-        return response
+            return self.process_response(request, response)
+        finally:
+            # Queries run after this point (streamed content, request_finished
+            # handlers) belong to no recorded request.
+            DataCollector().clear()
 
     def _apply_dynamic_mappings(self):
-        dynamic_profile_configs = config.SILKY_DYNAMIC_PROFILING
-        for conf in dynamic_profile_configs:
-            module = conf.get('module')
-            function = conf.get('function')
-            start_line = conf.get('start_line')
-            end_line = conf.get('end_line')
-            name = conf.get('name')
-            if module and function:
-                if start_line and end_line:  # Dynamic context manager
-                    dynamic.inject_context_manager_func(module=module,
-                                                        func=function,
-                                                        start_line=start_line,
-                                                        end_line=end_line,
-                                                        name=name)
-                else:  # Dynamic decorator
-                    dynamic.profile_function_or_method(module=module,
-                                                       func=function,
-                                                       name=name)
-            else:
-                raise KeyError('Invalid dynamic mapping %s' % conf)
+        # Each mapping replaces a module attribute, so applying it again would
+        # stack another profiler on top, and the context manager form cannot
+        # read the source of a function it has already replaced.
+        pending = [
+            conf for conf in config.SILKY_DYNAMIC_PROFILING
+            if _dynamic_mapping_key(conf) not in _applied_dynamic_mappings
+        ]
+        if not pending:
+            return
+        with _dynamic_mappings_lock:
+            for conf in pending:
+                key = _dynamic_mapping_key(conf)
+                if key in _applied_dynamic_mappings:
+                    continue
+                _applied_dynamic_mappings.add(key)
+                self._apply_dynamic_mapping(conf)
+
+    def _apply_dynamic_mapping(self, conf):
+        module = conf.get('module')
+        function = conf.get('function')
+        start_line = conf.get('start_line')
+        end_line = conf.get('end_line')
+        name = conf.get('name')
+        if module and function:
+            if start_line and end_line:  # Dynamic context manager
+                dynamic.inject_context_manager_func(module=module,
+                                                    func=function,
+                                                    start_line=start_line,
+                                                    end_line=end_line,
+                                                    name=name)
+            else:  # Dynamic decorator
+                dynamic.profile_function_or_method(module=module,
+                                                   func=function,
+                                                   name=name)
+        else:
+            raise KeyError('Invalid dynamic mapping %s' % conf)
 
     @silk_meta_profiler()
     def process_request(self, request):
@@ -163,20 +196,28 @@ class SilkyMiddleware:
             return
 
         Logger.debug('process_request')
-        request.silk_is_intercepted = True
-        self._apply_dynamic_mappings()
+        try:
+            self._apply_dynamic_mappings()
+        except Exception:
+            Logger.exception('Could not apply SILKY_DYNAMIC_PROFILING')
         if not hasattr(SQLCompiler, '_execute_sql'):
             SQLCompiler._execute_sql = SQLCompiler.execute_sql
             SQLCompiler.execute_sql = execute_sql
 
-        silky_config = SilkyConfig()
+        try:
+            silky_config = SilkyConfig()
 
-        should_profile = silky_config.SILKY_PYTHON_PROFILER
-        if silky_config.SILKY_PYTHON_PROFILER_FUNC:
-            should_profile = silky_config.SILKY_PYTHON_PROFILER_FUNC(request)
+            should_profile = silky_config.SILKY_PYTHON_PROFILER
+            if silky_config.SILKY_PYTHON_PROFILER_FUNC:
+                should_profile = silky_config.SILKY_PYTHON_PROFILER_FUNC(request)
 
-        request_model = RequestModelFactory(request).construct_request_model()
-        DataCollector().configure(request_model, should_profile=should_profile)
+            request_model = RequestModelFactory(request).construct_request_model()
+            DataCollector().configure(request_model, should_profile=should_profile)
+        except Exception:
+            Logger.exception('Silk could not start recording %s', request.path)
+            DataCollector().clear()
+            return
+        request.silk_is_intercepted = True
 
     def _process_response(self, request, response):
         # Use a context manager instead of a decorator so db_for_write is evaluated at runtime,
@@ -224,5 +265,8 @@ class SilkyMiddleware:
                     if attempts >= max_attempts:
                         Logger.warning('Exhausted _process_response attempts; not processing request')
                         break
+                except Exception:
+                    Logger.exception('Silk could not record the response for %s', request.path)
+                    break
                 attempts += 1
         return response

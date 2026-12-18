@@ -265,6 +265,8 @@ SILKY_MAX_RECORDED_REQUESTS = 10_000
 SILKY_MAX_RECORDED_REQUESTS_CHECK_PERCENT = 10  # GC runs on 10 % of requests
 ```
 
+Garbage collection also deletes the `.prof` files of the requests it removes, through the configured profiler storage.
+
 #### Retention mode
 
 By default Silk keeps the newest `SILKY_MAX_RECORDED_REQUESTS` rows (count-based).
@@ -295,12 +297,20 @@ python manage.py silk_clear_request_log
 
 ### Query analysis
 
+Silk runs `EXPLAIN` after each recorded `SELECT` and stores the plan with the query. Writes are never explained, failed queries are not explained, and inside a transaction the `EXPLAIN` runs in a savepoint so an error cannot abort your transaction. Each plan is one extra statement per recorded query; turn it off if you don't need plans:
+
+```python
+SILKY_EXPLAIN_QUERIES = False  # default True
+```
+
+To capture actual run times instead of estimates:
+
 ```python
 SILKY_ANALYZE_QUERIES = True
 SILKY_EXPLAIN_FLAGS = {'format': 'JSON', 'costs': True}
 ```
 
-> **Warning:** `EXPLAIN ANALYZE` on PostgreSQL actually executes the query, which may cause unintended side effects. Use with caution.
+> **Warning:** `EXPLAIN ANALYZE` on PostgreSQL actually executes the query a second time, so the query's cost is paid twice. Use with caution.
 
 ### Meta-profiling
 

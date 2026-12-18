@@ -1,5 +1,6 @@
 import inspect
 import logging
+import threading
 import time
 import traceback
 from functools import wraps
@@ -61,14 +62,31 @@ class silk_meta_profiler:
         return target
 
 
+class _PerThread:
+    """An instance attribute kept per thread, so one silk_profile shared by threads never mixes their profiles."""
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self
+        return getattr(obj._local, self.name, None)
+
+    def __set__(self, obj, value):
+        setattr(obj._local, self.name, value)
+
+
 # noinspection PyPep8Naming
 class silk_profile:
+    profile = _PerThread()
+    _queries_before = _PerThread()
+    _queries_after = _PerThread()
+
     def __init__(self, name=None, _dynamic=False):
         super().__init__()
+        self._local = threading.local()
         self.name = name
-        self.profile = None
-        self._queries_before = None
-        self._queries_after = None
         self._dynamic = _dynamic
 
     def _query_identifiers_from_collector(self):
@@ -83,44 +101,55 @@ class silk_profile:
         self._queries_after = self._query_identifiers_from_collector()
 
     def __enter__(self):
-        if self._silk_installed() and self._should_profile():
-            with silk_meta_profiler():
-                self._start_queries()
-                if not self.name:
-                    raise ValueError('silk_profile used as a context manager must have a name')
-                frame = inspect.currentframe()
-                frames = inspect.getouterframes(frame)
-                outer_frame = frames[1]
-                path = outer_frame[1]
-                line_num = outer_frame[2]
-                request = DataCollector().request
-                self.profile = {
-                    'name': self.name,
-                    'file_path': path,
-                    'line_num': line_num,
-                    'dynamic': self._dynamic,
-                    'request': request,
-                    'start_time': timezone.now(),
-                }
-        else:
+        self.profile = None
+        if not self._silk_installed():
             logger.warning('Cannot execute silk_profile as silk is not installed correctly.')
+            return
+        if not self._should_profile():
+            return
+        with silk_meta_profiler():
+            self._start_queries()
+            if not self.name:
+                raise ValueError('silk_profile used as a context manager must have a name')
+            frame = inspect.currentframe()
+            frames = inspect.getouterframes(frame)
+            outer_frame = frames[1]
+            path = outer_frame[1]
+            line_num = outer_frame[2]
+            request = DataCollector().request
+            self.profile = {
+                'name': self.name,
+                'file_path': path,
+                'line_num': line_num,
+                'dynamic': self._dynamic,
+                'request': request,
+                'start_time': timezone.now(),
+            }
+
+    @staticmethod
+    def _request_still_active(profile):
+        # The request may have ended while the profiled code ran (a streamed
+        # response): its collector state is gone, so there is nothing to attach to.
+        return DataCollector().request is profile['request']
 
     def _finalise_queries(self):
-        collector = DataCollector()
-        self._end_queries()
         assert self.profile, 'no profile was created'
+        if not self._request_still_active(self.profile):
+            return
+        self._end_queries()
         diff = set(self._queries_after).difference(set(self._queries_before))
         self.profile['queries'] = diff
-        collector.register_profile(self.profile)
+        DataCollector().register_profile(self.profile)
 
     # noinspection PyUnusedLocal
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._silk_installed() and self._should_profile():
-            with silk_meta_profiler():
-                exception_raised = exc_type is not None
-                self.profile['exception_raised'] = exception_raised
-                self.profile['end_time'] = timezone.now()
-                self._finalise_queries()
+        if self.profile is None:
+            return
+        with silk_meta_profiler():
+            exception_raised = exc_type is not None
+            self.profile['exception_raised'] = exception_raised
+            self.profile['end_time'] = timezone.now()
+            self._finalise_queries()
 
     def _silk_installed(self):
         middlewares = getattr(settings, 'MIDDLEWARE', [])
@@ -137,6 +166,8 @@ class silk_profile:
             def decorator(view_func):
                 @wraps(view_func)
                 def wrapped_target(*args, **kwargs):
+                    if not self._should_profile():
+                        return target(*args, **kwargs)
                     with silk_meta_profiler():
                         try:
                             func_code = target.__code__
@@ -147,7 +178,7 @@ class silk_profile:
                         func_name = target.__name__
                         if not self.name:
                             self.name = func_name
-                        self.profile = {
+                        profile = {
                             'func_name': func_name,
                             'name': self.name,
                             'file_path': file_path,
@@ -156,16 +187,19 @@ class silk_profile:
                             'start_time': timezone.now(),
                             'request': DataCollector().request
                         }
-                        self._start_queries()
+                        queries_before = self._query_identifiers_from_collector()
                     try:
                         result = target(*args, **kwargs)
                     except Exception:
-                        self.profile['exception_raised'] = True
+                        profile['exception_raised'] = True
                         raise
                     finally:
                         with silk_meta_profiler():
-                            self.profile['end_time'] = timezone.now()
-                            self._finalise_queries()
+                            profile['end_time'] = timezone.now()
+                            if self._request_still_active(profile):
+                                queries_after = self._query_identifiers_from_collector()
+                                profile['queries'] = set(queries_after).difference(queries_before)
+                                DataCollector().register_profile(profile)
                     return result
 
                 return wrapped_target
