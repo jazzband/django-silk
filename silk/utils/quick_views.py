@@ -1,15 +1,15 @@
 """Sidebar counts and the quick views (Slow, Server errors, N+1, Slower than usual, Writes).
 
-Counts are cached for a short while because the sidebar renders on every page.
+Counts are cached per time bucket (silk.utils.aggregate_cache) because the
+sidebar renders on every page.
 """
 import statistics
 
-from django.core.cache import cache
-
+from silk.utils import aggregate_cache
+from silk.utils.aggregation import n_plus_one_q
 from silk.utils.insights import MIN_REQUESTS_FOR_USUAL, SLOWER_FACTOR, SLOWER_MIN_MS
 from silk.utils.prefs import N1_MIN
 
-CACHE_SECONDS = 30
 SCAN_MAX = 20000     # newest requests read to find the slower-than-usual ones
 WRITE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE']
 QUICK_VIEWS = ['slow', 'errors', 'n1', 'slower', 'writes']
@@ -34,25 +34,22 @@ def slower_than_usual_ids():
 
 def nav_counts(slow_ms, n1_min=N1_MIN):
     """Counts for the sidebar items and quick views."""
-    key = f'silky:nav:{slow_ms}:{n1_min}'
-    counts = cache.get(key)
-    if counts is not None:
-        return counts
+    return aggregate_cache.cached('nav', (slow_ms, n1_min), lambda: _nav_counts(slow_ms, n1_min))
+
+
+def _nav_counts(slow_ms, n1_min):
     from silk.models import Profile, Request, SQLQuery
-    from silk.utils.summary_data import repeating_request_ids
-    counts = {
+    return {
         'requests': Request.objects.count(),
         'sql': SQLQuery.objects.count(),
         'hotspots': SQLQuery.objects.exclude(code_location='').values('code_location').distinct().count(),
         'profiling': Profile.objects.count(),
         'slow': Request.objects.filter(time_taken__gte=slow_ms).count(),
         'errors': Request.objects.filter(response__status_code__gte=500).count(),
-        'n1': len(repeating_request_ids(n1_min)),
+        'n1': Request.objects.filter(n_plus_one_q(n1_min)).count(),
         'slower': len(slower_than_usual_ids()),
         'writes': Request.objects.filter(method__in=WRITE_METHODS).count(),
     }
-    cache.set(key, counts, CACHE_SECONDS)
-    return counts
 
 
 def quick_filters(view, slow_ms):

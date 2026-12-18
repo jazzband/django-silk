@@ -215,9 +215,26 @@ def query_count_test(silk_request, repeated_groups):
     )
 
 
+def _load_tracebacks(queries):
+    """Fill in tracebacks the caller deferred, in one query rather than one per query."""
+    missing = {}
+    for q in queries:
+        deferred = getattr(q, 'get_deferred_fields', None)
+        if deferred and 'traceback' in deferred():
+            missing[q.pk] = q
+    if not missing:
+        return
+    first = next(iter(missing.values()))
+    rows = type(first)._base_manager.using(first._state.db).filter(pk__in=list(missing)).values_list('pk', 'traceback')
+    for pk, traceback in rows:
+        missing[pk].traceback = traceback
+
+
 def request_insights(silk_request, queries, repeat_min=N1_MIN):
     """Everything the request overview shows, from the request and its queries."""
     result = detect_n_plus_one(queries, repeat_min)
+    slowest = sorted(queries, key=lambda q: q.time_taken or 0, reverse=True)[:5]
+    _load_tracebacks([g.representative for g in result.groups] + slowest)
     groups = []
     for g in result.groups:
         frame = app_frame(g.representative.traceback)
@@ -231,7 +248,6 @@ def request_insights(silk_request, queries, repeat_min=N1_MIN):
         })
     db_ms = sum(q.time_taken or 0 for q in queries)
     total_ms = silk_request.time_taken or 0
-    slowest = sorted(queries, key=lambda q: q.time_taken or 0, reverse=True)[:5]
     top_ms = (slowest[0].time_taken or 0) if slowest else 0
     return {
         'db_ms': db_ms,

@@ -8,16 +8,19 @@ from django.utils.decorators import method_decorator
 from django.views.generic import View
 
 from silk.auth import login_possibly_required, permissions_possibly_required
-from silk.models import Request, Response, SQLQuery
+from silk.models import Request, Response
 from silk.request_filters import (
     TIME_RANGE_PRESETS,
     BaseFilter,
     FiltersManager,
     filters_from_request,
 )
-from silk.utils import prefs, quick_views
-from silk.utils.aggregation import db_time_expr
-from silk.utils.n_plus_one import fingerprint_query
+from silk.utils import aggregate_cache, prefs, quick_views
+from silk.utils.aggregation import (
+    db_time_expr,
+    n_plus_one_q,
+    n_plus_one_request_ids,
+)
 from silk.utils.pagination import get_page
 
 __author__ = 'mtford'
@@ -153,9 +156,9 @@ class RequestsView(View):
         def pct(p):
             return times[min(timed - 1, int(p * timed))] if timed else None
         errors = qs.filter(response__status_code__gte=500).count()
-        from silk.utils.summary_data import repeating_request_ids
-        n1_ids = repeating_request_ids(n1_min)
-        n1 = sum(1 for pk in qs.values_list('pk', flat=True) if str(pk) in n1_ids)
+        sql, params = qs.query.sql_with_params()
+        n1 = aggregate_cache.cached('n1count', (n1_min, sql, params),
+                                    lambda: qs.filter(n_plus_one_q(n1_min)).count())
         return {
             'n1': n1,
             'spark': self._spark(qs),
@@ -289,24 +292,11 @@ class RequestsView(View):
         # time as a subquery, instead of two extra queries per row.
         page_obj = get_page(request, qs.select_related('response').annotate(db_ms=db_time_expr(Request)), per_page)
 
-        # Batch N+1 detection for the current page (1 extra DB query)
         page_request_ids = [r.pk for r in page_obj.object_list]
         has_n1_on_page = False
         if page_request_ids:
-            sql_rows = SQLQuery.objects.filter(
-                request_id__in=page_request_ids
-            ).values('request_id', 'query')
-            # Group by request, fingerprint, count occurrences
-            buckets = {}  # request_id -> fingerprint -> count
-            for row in sql_rows:
-                rid = row['request_id']
-                fp = fingerprint_query(row['query'])
-                buckets.setdefault(rid, {}).setdefault(fp, 0)
-                buckets[rid][fp] += 1
-            n1_request_ids = {
-                rid for rid, fps in buckets.items()
-                if any(cnt >= th['n1_min'] for cnt in fps.values())
-            }
+            n1_request_ids = set(n_plus_one_request_ids(th['n1_min'], page_request_ids)
+                                 .values_list('request_id', flat=True))
             for r in page_obj.object_list:
                 r.has_n1 = r.pk in n1_request_ids
             has_n1_on_page = bool(n1_request_ids)

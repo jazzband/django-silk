@@ -7,6 +7,7 @@ up a staff user. Tests that specifically assert secure-by-default behaviour
 (see test_config_auth.py) re-enable the flags at the start of the test.
 """
 import pytest
+from django.core.cache import cache
 
 from silk.config import SilkyConfig
 
@@ -23,3 +24,11 @@ def _silk_auth_disabled_by_default():
     cfg.attrs['SILKY_AUTHENTICATION'] = False
     cfg.attrs['SILKY_AUTHORISATION'] = False
     yield
+
+
+@pytest.fixture(autouse=True)
+def _empty_cache():
+    # Aggregates are cached per 30 s time bucket, which outlives a test.
+    cache.clear()
+    yield
+    cache.clear()

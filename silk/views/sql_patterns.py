@@ -38,10 +38,7 @@ class SQLPatternsView(View):
             sort = 'total'
 
         n1_min = prefs.thresholds(request)['n1_min']
-        all_patterns = sql_patterns.patterns(n1_min)
-        p95 = sql_patterns.p95_by_pattern()
-        for p in all_patterns:
-            p['p95'] = p95.get(p['pattern_hash'], p['avg'])
+        all_patterns = sql_patterns.pattern_list(n1_min)
         rows = [
             p for p in all_patterns
             if (not q or q in p['sql'].lower())
@@ -99,7 +96,7 @@ class HotspotsView(View):
     @method_decorator(permissions_possibly_required)
     def get(self, request):
         n1_min = prefs.thresholds(request)['n1_min']
-        rows = sql_patterns.hotspots(n1_min)
+        rows = sql_patterns.hotspot_list(n1_min)
         top = rows[0]['total'] if rows else 1
         for r in rows:
             r['bar'] = max(2, round(r['total'] / top * 100)) if top else 2

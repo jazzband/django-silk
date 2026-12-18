@@ -12,6 +12,7 @@ import sqlparse
 from django.db import connections
 from django.db.models import Avg, Count, Max, Min, Sum
 
+from silk.utils import aggregate_cache
 from silk.utils.insights import app_frame, repeat_kind, suggest_fix
 from silk.utils.prefs import N1_MIN
 
@@ -39,21 +40,37 @@ def _queries():
     return SQLQuery.objects.order_by()
 
 
-def repeating_patterns(repeat_min=REPEAT_MIN):
-    """{pattern_hash: number of requests in which it ran repeat_min or more times}."""
-    from silk.models import SQLQuery
-    connection = connections[SQLQuery.objects.db]
-    table = connection.ops.quote_name(SQLQuery._meta.db_table)
-    # Two-level GROUP BY so the database returns one row per pattern; the
-    # (pattern_hash, request_id) index makes the inner grouping cheap.
-    sql = (
-        f'SELECT t.pattern_hash, COUNT(*) FROM ('
-        f'SELECT pattern_hash, request_id, COUNT(*) AS c FROM {table} '
-        f'GROUP BY pattern_hash, request_id) t WHERE t.c >= %s GROUP BY t.pattern_hash'
+def _repeat_counts(column, repeat_min, queries=None):
+    """{value of *column*: number of requests in which it ran repeat_min or more times}.
+
+    Two-level GROUP BY so the database returns one row per value; the
+    (column, request_id) index makes the inner grouping cheap. The inner query
+    is built by the ORM so blank values are excluded in the backend's own
+    terms: Oracle stores '' as NULL, where ``<> ''`` is never true.
+    """
+    inner = (
+        (_queries() if queries is None else queries)
+        .filter(request__isnull=False)
+        .values(column, 'request_id')
+        .annotate(repeats=Count('pk'))
+        .filter(repeats__gte=repeat_min)
+        .values(column)
     )
+    connection = connections[inner.db]
+    col = connection.ops.quote_name(column)
+    sql, params = inner.query.sql_with_params()
     with connection.cursor() as cursor:
-        cursor.execute(sql, [repeat_min])
+        cursor.execute(f'SELECT t.{col}, COUNT(*) FROM ({sql}) t GROUP BY t.{col}', params)
         return dict(cursor.fetchall())
+
+
+def repeating_patterns(repeat_min=REPEAT_MIN, hashes=None):
+    """{pattern_hash: number of requests in which it ran repeat_min or more times}.
+
+    Pass *hashes* to count only those patterns.
+    """
+    queries = None if hashes is None else _queries().filter(pattern_hash__in=hashes)
+    return _repeat_counts('pattern_hash', repeat_min, queries)
 
 
 def looping_locations(repeat_min=REPEAT_MIN):
@@ -61,17 +78,7 @@ def looping_locations(repeat_min=REPEAT_MIN):
 
     A line that runs several queries in one request sits in a loop: the usual N+1 shape.
     """
-    from silk.models import SQLQuery
-    connection = connections[SQLQuery.objects.db]
-    table = connection.ops.quote_name(SQLQuery._meta.db_table)
-    sql = (
-        f'SELECT t.code_location, COUNT(*) FROM ('
-        f"SELECT code_location, request_id, COUNT(*) AS c FROM {table} WHERE code_location <> '' "
-        f'GROUP BY code_location, request_id) t WHERE t.c >= %s GROUP BY t.code_location'
-    )
-    with connection.cursor() as cursor:
-        cursor.execute(sql, [repeat_min])
-        return dict(cursor.fetchall())
+    return _repeat_counts('code_location', repeat_min, _queries().exclude(code_location=''))
 
 
 def _samples(ids):
@@ -94,6 +101,17 @@ def patterns(repeat_min=REPEAT_MIN):
         r.update(sql=sql, table=sql_table(sql), type=sql_type(sql), repeats=repeats.get(r['pattern_hash'], 0),
                  total=r['total'] or 0, avg=r['avg'] or 0, max=r['max'] or 0)
     return rows
+
+
+def pattern_list(repeat_min=REPEAT_MIN):
+    """patterns() with each row's p95, cached per time bucket for the SQL page and its row clicks."""
+    def compute():
+        rows = patterns(repeat_min)
+        p95 = p95_by_pattern()
+        for r in rows:
+            r['p95'] = p95.get(r['pattern_hash'], r['avg'])
+        return rows
+    return aggregate_cache.cached('sqlpatterns', (repeat_min,), compute)
 
 
 def p95_by_pattern():
@@ -195,6 +213,11 @@ def hotspots(repeat_min=REPEAT_MIN):
     return rows
 
 
+def hotspot_list(repeat_min=REPEAT_MIN):
+    """hotspots(), cached per time bucket for the Hotspots page and its row clicks."""
+    return aggregate_cache.cached('hotspots', (repeat_min,), lambda: hotspots(repeat_min))
+
+
 def hotspot_detail(location, repeat_min=REPEAT_MIN):
     """Queries a calling line runs, the endpoints that reach it, and a likely fix."""
     qs = _queries().filter(code_location=location)
@@ -204,7 +227,7 @@ def hotspot_detail(location, repeat_min=REPEAT_MIN):
     frame = app_frame(_samples([stats['sample']])[stats['sample']]['traceback']) or {}
     pats = list(qs.values('pattern_hash').annotate(calls=Count('id'), total=Sum('time_taken'), sample=Min('id')).order_by('-total'))
     samples = _samples([p['sample'] for p in pats])
-    repeats = repeating_patterns(repeat_min)
+    repeats = repeating_patterns(repeat_min, [p['pattern_hash'] for p in pats])
     for p in pats:
         sample = samples.get(p['sample'], {})
         sql = sample.get('query', '')

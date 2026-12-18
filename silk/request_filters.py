@@ -17,8 +17,7 @@ from django.utils import timezone
 
 from silk.profiling.dynamic import _get_module
 from silk.templatetags.silk_filters import _silk_date_time
-from silk.utils.aggregation import db_time_expr, num_queries_expr
-from silk.utils.n_plus_one import fingerprint_query
+from silk.utils.aggregation import db_time_expr, n_plus_one_q, num_queries_expr
 
 logger = logging.getLogger('silk.request_filters')
 
@@ -330,11 +329,10 @@ class MultiStatusCodeFilter(BaseFilter):
 
 
 class NPlusOneFilter(BaseFilter):
-    """Filter requests that have potential N+1 SQL query patterns (N+ identical queries).
+    """Requests in which one query shape ran repeat_min or more times (likely N+1).
 
-    All filtering is performed in contribute_to_query_set — the Q object itself is empty
-    so the subsequent .filter(self) is a no-op. This mirrors the batch N+1 detection
-    already used on the requests list page for badge display.
+    The Q itself is empty; contribute_to_query_set adds the shared definition
+    from silk.utils.aggregation as a subquery, so nothing is read into Python.
     """
 
     def __init__(self, value='1'):
@@ -352,24 +350,7 @@ class NPlusOneFilter(BaseFilter):
         return n if n >= 2 else N1_MIN
 
     def contribute_to_query_set(self, query_set):
-        from silk.models import SQLQuery  # local import avoids circular reference
-        request_ids = list(query_set.values_list('pk', flat=True))
-        if not request_ids:
-            return query_set
-        sql_rows = SQLQuery.objects.filter(
-            request_id__in=request_ids
-        ).values('request_id', 'query')
-        buckets = {}
-        for row in sql_rows:
-            rid = row['request_id']
-            fp = fingerprint_query(row['query'])
-            buckets.setdefault(rid, {}).setdefault(fp, 0)
-            buckets[rid][fp] += 1
-        n1_ids = [
-            rid for rid, fps in buckets.items()
-            if any(cnt >= self.repeat_min for cnt in fps.values())
-        ]
-        return query_set.filter(pk__in=n1_ids)
+        return query_set.filter(n_plus_one_q(self.repeat_min))
 
     def __str__(self):
         return 'Has N+1 queries'

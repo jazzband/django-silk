@@ -15,6 +15,7 @@ from django.db.models import (
     FloatField,
     IntegerField,
     OuterRef,
+    Q,
     Subquery,
     Sum,
 )
@@ -56,3 +57,30 @@ def db_time_expr(model):
     """
     subquery = _queries_for(model).annotate(t=Sum('time_taken')).values('t')[:1]
     return Subquery(subquery, output_field=FloatField())
+
+
+def n_plus_one_request_ids(repeat_min, request_ids=None):
+    """``request_id`` of each request in which one query shape ran *repeat_min* or more times.
+
+    This is the one definition of an N+1 request: the filter, the counts, the
+    quick view, the list badges and the Summary all use it. It groups
+    silk_sqlquery on (request_id, pattern_hash), read from the index migration
+    0010 adds, and never groups a Request row. A request can appear once per
+    repeating shape, which ``pk__in`` does not mind.
+    """
+    from silk.models import SQLQuery
+
+    queries = SQLQuery.objects.filter(request__isnull=False).order_by()
+    if request_ids is not None:
+        queries = queries.filter(request_id__in=request_ids)
+    return (
+        queries.values('request_id', 'pattern_hash')
+        .annotate(repeats=Count('pk'))
+        .filter(repeats__gte=repeat_min)
+        .values('request_id')
+    )
+
+
+def n_plus_one_q(repeat_min):
+    """Q for Request rows that are N+1 requests (see n_plus_one_request_ids)."""
+    return Q(pk__in=Subquery(n_plus_one_request_ids(repeat_min)))

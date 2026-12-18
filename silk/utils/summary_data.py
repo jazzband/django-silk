@@ -7,9 +7,8 @@ heatmap are all derived from that list in Python.
 import math
 import statistics
 
-from django.core.cache import cache
-from django.db import connections
-
+from silk.utils import aggregate_cache
+from silk.utils.aggregation import n_plus_one_request_ids
 from silk.utils.fmt import fmt_ms
 from silk.utils.prefs import N1_MIN
 
@@ -26,35 +25,19 @@ def _pct(sorted_vals, p):
     return sorted_vals[min(len(sorted_vals) - 1, int(p * len(sorted_vals)))]
 
 
-N1_CACHE_SECONDS = 30
-N1_CACHE_MAX = 10000  # ids kept in the cache; larger sets are recomputed (memcached caps values at 1 MB)
-
-
 def repeating_request_ids(repeat_min=REPEAT_MIN):
     """Ids (as strings) of requests where some query pattern ran repeat_min or more times (likely N+1).
 
-    The GROUP BY reads every recorded query, and the sidebar, Requests stats and
-    Summary all ask for it, so the result is cached briefly. The key includes
-    the database alias and newest query id.
+    Uses the shared definition in silk.utils.aggregation, cached per time
+    bucket (silk.utils.aggregate_cache). Counts and filters should use
+    n_plus_one_q instead, which needs no id set in Python.
     """
-    from silk.models import SQLQuery
-    queries = SQLQuery.objects.order_by('-id')
-    alias = queries.db
-    newest = queries.using(alias).values_list('id', flat=True).first()
-    key = f'silky:n1ids:{alias}:{repeat_min}:{newest}'
-    ids = cache.get(key)
-    if ids is not None:
-        return ids
-    connection = connections[alias]
-    table = connection.ops.quote_name(SQLQuery._meta.db_table)
-    sql = (f'SELECT DISTINCT request_id FROM {table} WHERE request_id IS NOT NULL '
-           f'GROUP BY pattern_hash, request_id HAVING COUNT(*) >= %s')
-    with connection.cursor() as cursor:
-        cursor.execute(sql, [repeat_min])
-        ids = {str(r[0]) for r in cursor.fetchall()}
-    if len(ids) <= N1_CACHE_MAX:
-        cache.set(key, ids, N1_CACHE_SECONDS)
-    return ids
+    def compute():
+        # No DISTINCT: MySQL 8 can answer it with a loose index scan on
+        # silk_sqlq_pattern_req_idx that returns no rows. The set dedupes.
+        ids = n_plus_one_request_ids(repeat_min).values_list('request_id', flat=True)
+        return {str(pk) for pk in ids}
+    return aggregate_cache.cached('n1ids', (repeat_min,), compute)
 
 
 def load_rows(filters, repeat_min=REPEAT_MIN):

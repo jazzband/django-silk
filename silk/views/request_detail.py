@@ -84,7 +84,10 @@ class RequestView(View):
                                     data=body,
                                     content_type=silk_request.content_type)
 
-        all_queries = list(SQLQuery.objects.filter(request=silk_request)) if silk_request.num_sql_queries > 0 else []
+        all_queries = []
+        if silk_request.num_sql_queries > 0:
+            # Grouping and totals need every query; tracebacks are loaded only for the few the overview shows.
+            all_queries = list(SQLQuery.objects.filter(request=silk_request).defer('traceback', 'analysis'))
         n1_min = prefs.thresholds(request)['n1_min']
         if all_queries:
             context['n_plus_one'] = detect_n_plus_one(all_queries, n1_min)
