@@ -51,6 +51,13 @@ def _parse_content_type(content_type):
     return content_type, char_set
 
 
+def _sensitive_key_pattern(extra_keys=()):
+    key_string = '|'.join([*SilkyConfig().SILKY_SENSITIVE_KEYS, *extra_keys])
+    if not key_string:
+        return None
+    return re.compile(key_string, re.I)
+
+
 class RequestModelFactory:
     """Produce Request models from Django request objects"""
     # String to replace on masking
@@ -68,15 +75,15 @@ class RequestModelFactory:
         """
         From Django docs (https://docs.djangoproject.com/en/2.0/ref/request-response/#httprequest-objects):
         """
-        sensitive_headers = set(map(str.lower, SilkyConfig().SILKY_SENSITIVE_KEYS))
-        sensitive_headers.add('authorization')
+        always_hidden = ['authorization']
         if SilkyConfig().SILKY_HIDE_COOKIES:
-            sensitive_headers.add('cookie')
+            always_hidden.append('cookie')
+        pattern = _sensitive_key_pattern(always_hidden)
 
         headers = {}
         for k, v in self.request.headers.items():
             k = k.lower()
-            if k in sensitive_headers:
+            if pattern.search(k):
                 v = RequestModelFactory.CLEANSED_SUBSTITUTE
             headers[k] = v
 
@@ -213,6 +220,11 @@ class RequestModelFactory:
         encoded_query_params = ''
         if query_params:
             query_params_dict = dict(zip(query_params.keys(), query_params.values()))
+            pattern = _sensitive_key_pattern()
+            if pattern:
+                for key in query_params_dict:
+                    if pattern.search(key):
+                        query_params_dict[key] = RequestModelFactory.CLEANSED_SUBSTITUTE
             encoded_query_params = json.dumps(query_params_dict, ensure_ascii=SilkyConfig().SILKY_JSON_ENSURE_ASCII)
         return encoded_query_params
 
@@ -300,14 +312,7 @@ class ResponseModelFactory:
             % self.request.pk
         )
         b, content = self.body()
-        headers = {}
-        for k, v in self.response.headers.items():
-            try:
-                header, val = v
-            except ValueError:
-                header, val = k, v
-            finally:
-                headers[header] = val
+        headers = dict(self.response.headers.items())
         silky_response = models.Response(
             request_id=self.request.id,
             status_code=self.response.status_code,

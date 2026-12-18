@@ -315,6 +315,8 @@ SILKY_META = True  # shows how long Silk itself takes per request
 SILKY_SENSITIVE_KEYS = {'username', 'api', 'token', 'key', 'secret', 'password', 'signature'}
 ```
 
+Silk replaces a value with `********************` before storing it when its name contains any of these keys (case-insensitive substring match). This applies to request body fields (form and JSON), request header names and query-string parameter names, so `X-Api-Key`, `X-CSRFToken` and `?access_token=` are all masked. The `Authorization` header (and `Proxy-Authorization`) is always masked, and the `Cookie` header is masked while `SILKY_HIDE_COOKIES = True` (the default). Response headers and SQL query text are stored as-is.
+
 ### Custom profiler storage
 
 ```python
